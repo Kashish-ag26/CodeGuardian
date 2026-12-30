@@ -18,10 +18,27 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    token_version: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    scans: Mapped[list["Scan"]] = relationship(back_populates="owner", passive_deletes=True)
+
+
 class Scan(Base):
     __tablename__ = "scans"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    # Owner. NULL = legacy record created before authentication existed: never visible to any user
+    # until an administrator claims it (see app/scripts/claim_legacy.py).
+    user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=True
+    )
     project_name: Mapped[str] = mapped_column(String(255), index=True)
     repository_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     branch: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -43,6 +60,7 @@ class Scan(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    owner: Mapped[User | None] = relationship(back_populates="scans")
     findings: Mapped[list["Finding"]] = relationship(
         back_populates="scan", cascade="all, delete-orphan", passive_deletes=True
     )

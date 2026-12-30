@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import { Toaster } from "sonner";
+import { AuthProvider } from "@/components/AuthProvider";
 import "./globals.css";
 
 const inter = Inter({
@@ -29,7 +30,7 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${inter.variable} ${jetbrainsMono.variable} dark`}>
       <body className="min-h-screen bg-[#090B0E] text-[#EEF2F6] antialiased selection:bg-emerald-500/30 selection:text-emerald-200">
-        {children}
+        <AuthProvider>{children}</AuthProvider>
         <Toaster
           theme="dark"
           position="bottom-right"

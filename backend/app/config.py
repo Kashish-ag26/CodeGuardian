@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     # Secrets (never logged, never returned by the API)
     gemini_api_key: SecretStr | None = None
     github_token: SecretStr | None = None
+    # Signing key for session tokens. Set a long random value in production (openssl rand -hex 32).
+    jwt_secret: SecretStr | None = None
+    jwt_expire_minutes: int = Field(default=720, ge=5, le=10080)
 
     database_url: str = "sqlite:///./codeguardian.db"
     backend_url: str = "http://localhost:8000"
@@ -70,8 +73,9 @@ class Settings(BaseSettings):
     rate_limit_scans: str = "10/minute"
     rate_limit_ai: str = "20/minute"
     rate_limit_default: str = "300/minute"
+    rate_limit_auth: str = "10/minute"
 
-    @field_validator("gemini_api_key", "github_token", "cors_origin_regex", mode="before")
+    @field_validator("gemini_api_key", "github_token", "jwt_secret", "cors_origin_regex", mode="before")
     @classmethod
     def _empty_to_none(cls, v):
         if v is None or (isinstance(v, str) and not v.strip()):

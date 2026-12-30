@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
+from app.api import auth as auth_api
 from app.api import dashboard, findings, scans
 from app.api.limiter import limiter
 from app.config import get_settings
@@ -30,6 +31,8 @@ async def lifespan(_: FastAPI):
         secrets.append(settings.gemini_api_key.get_secret_value())
     if settings.github_token:
         secrets.append(settings.github_token.get_secret_value())
+    if settings.jwt_secret:
+        secrets.append(settings.jwt_secret.get_secret_value())
     try:
         db_password = urlsplit(settings.database_url).password
         if db_password:
@@ -100,6 +103,7 @@ async def unhandled_exception_handler(_: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": "An internal server error occurred."})
 
 
+app.include_router(auth_api.router)
 app.include_router(scans.router)
 app.include_router(findings.router)
 app.include_router(dashboard.router)

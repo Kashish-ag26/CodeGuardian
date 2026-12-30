@@ -236,6 +236,11 @@ export interface DashboardActivity {
   points: ActivityPoint[];
 }
 
+export interface AuthUser {
+  id: string;
+  email: string;
+}
+
 export interface HealthResponse {
   status: string;
   ai_enabled: boolean;

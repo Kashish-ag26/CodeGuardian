@@ -1,4 +1,5 @@
 import type {
+  AuthUser,
   DashboardActivity,
   DashboardStats,
   Finding,
@@ -16,6 +17,23 @@ export const API_BASE = (
   "http://localhost:8000"
 ).replace(/\/+$/, "");
 
+// Access token lives ONLY in JS module memory (never localStorage / sessionStorage).
+// Page reloads restore it via the first-party HttpOnly `cg_session` cookie through `/api/auth/session`.
+let memoryAccessToken: string | null = null;
+let unauthorizedListener: (() => void) | null = null;
+
+export function setAccessToken(token: string | null) {
+  memoryAccessToken = token;
+}
+
+export function onUnauthorized(fn: (() => void) | null) {
+  unauthorizedListener = fn;
+}
+
+function authHeaders(): Record<string, string> {
+  return memoryAccessToken ? { Authorization: `Bearer ${memoryAccessToken}` } : {};
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -24,33 +42,81 @@ export class ApiError extends Error {
   }
 }
 
+async function parseError(res: Response): Promise<string> {
+  let detail = `Request failed (${res.status})`;
+  try {
+    const data = await res.json();
+    if (typeof data?.detail === "string") detail = data.detail;
+    else if (Array.isArray(data?.detail)) {
+      detail = data.detail.map((d: { msg?: string }) => d.msg).filter(Boolean).join("; ") || detail;
+    }
+  } catch {
+    // ignore non-JSON error body
+  }
+  return detail;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     cache: "no-store",
     headers: {
       ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+      ...authHeaders(),
       ...(init?.headers || {}),
     },
   });
 
+  if (res.status === 401 && path !== "/api/health") {
+    unauthorizedListener?.();
+  }
+
   if (!res.ok) {
-    let detail = `Request failed (${res.status})`;
-    try {
-      const data = await res.json();
-      if (typeof data?.detail === "string") detail = data.detail;
-      else if (Array.isArray(data?.detail)) {
-        detail = data.detail.map((d: { msg?: string }) => d.msg).filter(Boolean).join("; ") || detail;
-      }
-    } catch {
-      // ignore non-JSON error body
-    }
-    throw new ApiError(detail, res.status);
+    throw new ApiError(await parseError(res), res.status);
+  }
+  return res.json() as Promise<T>;
+}
+
+async function localAuthRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    cache: "no-store",
+    credentials: "same-origin",
+    headers: {
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...(init?.headers || {}),
+    },
+  });
+  if (!res.ok) {
+    throw new ApiError(await parseError(res), res.status);
   }
   return res.json() as Promise<T>;
 }
 
 export const api = {
+  // Same-origin Next.js BFF auth routes (HttpOnly cookie session)
+  authSession: () =>
+    localAuthRequest<{ authenticated: boolean; user: AuthUser | null; access_token: string | null }>(
+      "/api/auth/session"
+    ),
+
+  authLogin: (email: string, password: string) =>
+    localAuthRequest<{ user: AuthUser; access_token: string }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+
+  authRegister: (email: string, password: string) =>
+    localAuthRequest<{ user: AuthUser; access_token: string }>("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+
+  authLogout: () =>
+    localAuthRequest<{ logged_out: boolean }>("/api/auth/logout", {
+      method: "POST",
+    }),
+
   health: () => request<HealthResponse>("/api/health"),
 
   dashboardStats: () => request<DashboardStats>("/api/dashboard/stats"),
@@ -150,12 +216,18 @@ export const api = {
 
       const xhr = new XMLHttpRequest();
       xhr.open("POST", `${API_BASE}/api/scans/upload`);
+      if (memoryAccessToken) {
+        xhr.setRequestHeader("Authorization", `Bearer ${memoryAccessToken}`);
+      }
       xhr.upload.onprogress = (ev) => {
         if (ev.lengthComputable && onProgress) {
           onProgress(Math.round((ev.loaded / ev.total) * 100));
         }
       };
       xhr.onload = () => {
+        if (xhr.status === 401) {
+          unauthorizedListener?.();
+        }
         let parsed: unknown = null;
         try {
           parsed = JSON.parse(xhr.responseText || "{}");
@@ -180,16 +252,13 @@ export const api = {
   downloadReport: async (scanId: string, projectName: string) => {
     const res = await fetch(`${API_BASE}/api/scans/${encodeURIComponent(scanId)}/report`, {
       cache: "no-store",
+      headers: { ...authHeaders() },
     });
+    if (res.status === 401) {
+      unauthorizedListener?.();
+    }
     if (!res.ok) {
-      let msg = `Failed to generate report (${res.status})`;
-      try {
-        const d = await res.json();
-        if (d?.detail) msg = d.detail;
-      } catch {
-        // ignore
-      }
-      throw new ApiError(msg, res.status);
+      throw new ApiError(await parseError(res), res.status);
     }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);

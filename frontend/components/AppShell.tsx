@@ -6,16 +6,19 @@ import {
   History,
   Home,
   LayoutDashboard,
+  Loader2,
+  LogOut,
   Menu,
   ScanSearch,
   Sparkles,
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import type { HealthResponse } from "@/types";
+import { useAuth } from "./AuthProvider";
 import { Logo } from "./Logo";
 
 const NAV_ITEMS = [
@@ -27,9 +30,17 @@ const NAV_ITEMS = [
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
+  const { user, loading: authLoading, logout } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [offline, setOffline] = useState(false);
+
+  useEffect(() => {
+    if (!authLoading && !user) {
+      router.replace(`/login?next=${encodeURIComponent(pathname || "/dashboard")}`);
+    }
+  }, [authLoading, user, pathname, router]);
 
   useEffect(() => {
     let active = true;
@@ -115,6 +126,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </div>
 
+        {user && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-[#1F2733] bg-[#0B0E12] px-3 py-2 text-xs">
+            <span className="truncate text-[#CBD5E1]" title={user.email}>
+              {user.email}
+            </span>
+            <button
+              type="button"
+              onClick={logout}
+              className="shrink-0 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[#9AA4B2] hover:bg-[#161B22] hover:text-[#EEF2F6] transition-colors"
+              title="Sign out"
+            >
+              <LogOut className="h-3 w-3" />
+              Sign out
+            </button>
+          </div>
+        )}
+
         <Link
           href="/"
           className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-[#9AA4B2] hover:bg-[#161B22] hover:text-[#EEF2F6] transition-colors"
@@ -168,8 +196,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </Link>
         </header>
 
-        <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-          {children}
+        <main key={user?.id || "anon"} className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+          {authLoading || !user ? (
+            <div className="flex min-h-[60vh] items-center justify-center gap-2 text-sm text-[#9AA4B2]">
+              <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+              Checking session…
+            </div>
+          ) : (
+            children
+          )}
         </main>
       </div>
     </div>

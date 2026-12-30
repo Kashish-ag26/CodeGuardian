@@ -8,9 +8,10 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.auth import get_current_user
 from app.config import get_settings
 from app.database import get_db
-from app.models import Finding, Scan
+from app.models import Finding, Scan, User
 from app.schemas import (
     ActivityPoint,
     CategoryCount,
@@ -25,9 +26,16 @@ router = APIRouter(prefix="/api/dashboard", tags=["Dashboard"])
 
 
 @router.get("/stats", response_model=DashboardStatsOut)
-def get_dashboard_stats(db: Session = Depends(get_db)):
+def get_dashboard_stats(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     settings = get_settings()
-    scans = db.scalars(select(Scan).order_by(Scan.started_at.desc())).all()
+    scans = db.scalars(
+        select(Scan)
+        .where(Scan.user_id == current_user.id)
+        .order_by(Scan.started_at.desc())
+    ).all()
     completed = [s for s in scans if s.status == "COMPLETED"]
     distinct_repos = {s.repository_url or s.project_name for s in completed}
 
@@ -44,7 +52,7 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
     cat_rows = db.execute(
         select(Finding.category, func.count(Finding.id))
         .join(Scan, Finding.scan_id == Scan.id)
-        .where(Scan.status == "COMPLETED")
+        .where(Scan.status == "COMPLETED", Scan.user_id == current_user.id)
         .group_by(Finding.category)
         .order_by(func.count(Finding.id).desc())
         .limit(8)
@@ -78,13 +86,16 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
 @router.get("/activity", response_model=DashboardActivityResponse)
 def get_dashboard_activity(
     days: int = Query(default=14, ge=7, le=90),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     now = datetime.now(timezone.utc).date()
     start_date = now - timedelta(days=days - 1)
     cutoff = datetime(start_date.year, start_date.month, start_date.day, tzinfo=timezone.utc)
 
-    scans = db.scalars(select(Scan).where(Scan.started_at >= cutoff)).all()
+    scans = db.scalars(
+        select(Scan).where(Scan.user_id == current_user.id, Scan.started_at >= cutoff)
+    ).all()
     buckets: dict[str, dict[str, int]] = {}
     for offset in range(days):
         d = (start_date + timedelta(days=offset)).isoformat()

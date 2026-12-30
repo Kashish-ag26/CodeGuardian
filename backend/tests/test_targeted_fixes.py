@@ -134,7 +134,15 @@ def test_ai_failure_preserves_findings_and_previous_analysis(test_client, monkey
 
     db = SessionLocal()
     try:
-        scan = Scan(project_name="Preserve Test", scan_type="code", status="COMPLETED", total_findings=1, high_count=1, security_score=85)
+        scan = Scan(
+            user_id=test_client.test_user_id,
+            project_name="Preserve Test",
+            scan_type="code",
+            status="COMPLETED",
+            total_findings=1,
+            high_count=1,
+            security_score=85,
+        )
         db.add(scan)
         db.commit()
         db.refresh(scan)

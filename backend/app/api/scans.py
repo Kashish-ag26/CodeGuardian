@@ -9,9 +9,10 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.limiter import limiter
+from app.auth import get_current_user
 from app.config import get_settings
 from app.database import get_db
-from app.models import Finding, Scan
+from app.models import Finding, Scan, User
 from app.scanners.base import SEVERITY_RANK
 from app.schemas import (
     CategoryCount,
@@ -77,6 +78,7 @@ async def create_upload_scan(
     files: list[UploadFile] = File(...),
     project_name: str | None = Form(default=None),
     auto_analyze: bool = Form(default=True),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     workspace = make_workspace(prefix="cg_up_")
@@ -95,6 +97,7 @@ async def create_upload_scan(
         derived_name = re.sub(r"\.zip$", "", first, flags=re.IGNORECASE)[:200] or "Uploaded Project"
 
     scan = Scan(
+        user_id=current_user.id,
         project_name=derived_name,
         scan_type="upload",
         status="QUEUED",
@@ -111,7 +114,11 @@ async def create_upload_scan(
 
 @router.post("/github/inspect", response_model=GitHubRepoInfo)
 @limiter.limit(lambda: get_settings().rate_limit_scans)
-def inspect_github_repo(request: Request, body: GitHubInspectRequest):
+def inspect_github_repo(
+    request: Request,
+    body: GitHubInspectRequest,
+    current_user: User = Depends(get_current_user),
+):
     try:
         ref = parse_github_url(body.repository_url)
         info = get_repo_info(ref)
@@ -125,6 +132,7 @@ def inspect_github_repo(request: Request, body: GitHubInspectRequest):
 def create_github_scan(
     request: Request,
     body: GitHubScanRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     try:
@@ -141,6 +149,7 @@ def create_github_scan(
         raise HTTPException(status_code=e.status_code, detail=e.message)
 
     scan = Scan(
+        user_id=current_user.id,
         project_name=info["full_name"],
         repository_url=info["html_url"],
         branch=chosen_branch,
@@ -161,6 +170,7 @@ def create_github_scan(
 def create_code_scan(
     request: Request,
     body: CodeScanRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     workspace = make_workspace(prefix="cg_code_")
@@ -171,6 +181,7 @@ def create_code_scan(
         raise HTTPException(status_code=400, detail=str(e))
 
     scan = Scan(
+        user_id=current_user.id,
         project_name=body.project_name.strip() or f"{body.language.title()} Snippet",
         scan_type="code",
         status="QUEUED",
@@ -193,10 +204,11 @@ def list_scans(
     scan_type: str | None = Query(default=None, max_length=30),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    stmt = select(Scan)
-    count_stmt = select(func.count(Scan.id))
+    stmt = select(Scan).where(Scan.user_id == current_user.id)
+    count_stmt = select(func.count(Scan.id)).where(Scan.user_id == current_user.id)
     if search and search.strip():
         pat = f"%{search.strip()}%"
         cond = or_(Scan.project_name.ilike(pat), Scan.repository_url.ilike(pat))
@@ -215,16 +227,28 @@ def list_scans(
 
 
 @router.get("/{scan_id}", response_model=ScanDetailOut)
-def get_scan(scan_id: str, db: Session = Depends(get_db)):
-    scan = db.scalar(select(Scan).options(selectinload(Scan.logs)).where(Scan.id == scan_id))
+def get_scan(
+    scan_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    scan = db.scalar(
+        select(Scan)
+        .options(selectinload(Scan.logs))
+        .where(Scan.id == scan_id, Scan.user_id == current_user.id)
+    )
     if scan is None:
         raise HTTPException(status_code=404, detail="Scan not found")
     return _build_scan_detail(scan, db)
 
 
 @router.delete("/{scan_id}")
-def delete_scan(scan_id: str, db: Session = Depends(get_db)):
-    scan = db.get(Scan, scan_id)
+def delete_scan(
+    scan_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    scan = db.scalar(select(Scan).where(Scan.id == scan_id, Scan.user_id == current_user.id))
     if scan is None:
         raise HTTPException(status_code=404, detail="Scan not found")
     db.delete(scan)
@@ -243,9 +267,10 @@ def list_scan_findings(
     search: str | None = Query(default=None, max_length=200),
     sort_by: str = Query(default="severity", pattern="^(severity|file|scanner|title)$"),
     order: str = Query(default="asc", pattern="^(asc|desc)$"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if db.get(Scan, scan_id) is None:
+    if db.scalar(select(Scan.id).where(Scan.id == scan_id, Scan.user_id == current_user.id)) is None:
         raise HTTPException(status_code=404, detail="Scan not found")
 
     all_rows = db.scalars(select(Finding).where(Finding.scan_id == scan_id)).all()
@@ -297,8 +322,12 @@ def list_scan_findings(
 
 
 @router.get("/{scan_id}/report")
-def download_scan_report(scan_id: str, db: Session = Depends(get_db)):
-    scan = db.get(Scan, scan_id)
+def download_scan_report(
+    scan_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    scan = db.scalar(select(Scan).where(Scan.id == scan_id, Scan.user_id == current_user.id))
     if scan is None:
         raise HTTPException(status_code=404, detail="Scan not found")
     if scan.status not in ("COMPLETED", "FAILED"):
