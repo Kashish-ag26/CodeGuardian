@@ -83,11 +83,14 @@ def parse_output(data: dict) -> list[NormalizedFinding]:
 
 
 def _build_args(exe: str, configs: list[str]) -> list[str]:
+    settings = get_settings()
     args = [
         exe, "scan", "--json", "--metrics=off", "--disable-version-check", "--quiet",
-        "--timeout", "30", "--max-target-bytes", "5000000", "--jobs", str(get_settings().semgrep_jobs),
+        "--timeout", "30", "--max-target-bytes", "5000000", "--jobs", str(settings.semgrep_jobs),
         "--exclude", "node_modules", "--exclude", ".git",
     ]
+    if settings.semgrep_max_memory_mb > 0:
+        args += ["--max-memory", str(settings.semgrep_max_memory_mb)]
     for c in configs:
         args += ["--config", c]
     args.append(".")

@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     semgrep_configs: str = "p/python,p/javascript,p/security-audit,p/owasp-top-ten"
     semgrep_use_registry: bool = True
     semgrep_jobs: int = Field(default=2, ge=1, le=8)
+    semgrep_max_memory_mb: int = Field(default=0, ge=0, le=8192)
     enforce_rlimit_as: bool = False
     max_concurrent_scans: int = Field(default=2, ge=1, le=8)
 

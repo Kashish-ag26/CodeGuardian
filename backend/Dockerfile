@@ -5,7 +5,9 @@ ARG GITLEAKS_VERSION=8.30.1
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    SCANNER_HOME=/tmp/cg_scanner_home
+    SCANNER_HOME=/tmp/cg_scanner_home \
+    PORT=7860 \
+    DATABASE_URL=sqlite:////tmp/codeguardian.db
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -41,14 +43,15 @@ RUN mkdir -p "${SCANNER_HOME}" && \
 
 COPY app ./app
 
-RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin codeguardian && \
+# UID 1000 ensures compatibility with Hugging Face Spaces Free Docker as well as Render/Railway
+RUN useradd --create-home --uid 1000 --shell /usr/sbin/nologin codeguardian && \
     chown -R codeguardian:codeguardian /app "${SCANNER_HOME}"
 
 USER codeguardian
 
-EXPOSE 8000
+EXPOSE 7860 8000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
-  CMD curl -fsS "http://127.0.0.1:${PORT:-8000}/api/health" || exit 1
+  CMD curl -fsS "http://127.0.0.1:${PORT:-7860}/api/health" || exit 1
 
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"]
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860} --workers 1"]

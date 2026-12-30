@@ -23,6 +23,7 @@ services:
     env_file:
       - .env
     environment:
+      - PORT=8000
       - DATABASE_URL=postgresql://codeguardian:codeguardian_local_dev@postgres:5432/codeguardian
       - FRONTEND_URL=http://localhost:3000
       - BACKEND_URL=http://localhost:8000
