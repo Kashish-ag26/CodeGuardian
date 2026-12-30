@@ -142,6 +142,17 @@ def _is_retryable_error(exc: Exception) -> bool:
     )
 
 
+def _is_auth_or_key_error(exc: Exception) -> bool:
+    code = _status_code_from_exc(exc)
+    if code in _AUTH_STATUS_CODES:
+        return True
+    upper = str(exc).upper()
+    return any(
+        marker in upper
+        for marker in ("API_KEY_INVALID", "API KEY NOT VALID", "API_KEY_EXPIRED", "PERMISSION_DENIED")
+    )
+
+
 def _backoff_sleep(attempt: int, base_delay: float) -> None:
     if base_delay <= 0:
         return
@@ -153,6 +164,11 @@ def extract_error_message(exc: Exception) -> str:
     code = _status_code_from_exc(exc)
     msg = str(exc)
     upper = msg.upper()
+    if _is_auth_or_key_error(exc):
+        return (
+            "Gemini API rejected the configured GEMINI_API_KEY or lacks permission for this model. "
+            "Verify GEMINI_API_KEY in the backend environment."
+        )
     if code == 503 or "UNAVAILABLE" in upper:
         return (
             "Gemini API is temporarily unavailable due to high model demand (HTTP 503) "
@@ -168,8 +184,6 @@ def extract_error_message(exc: Exception) -> str:
             f"Gemini API encountered a temporary server error (HTTP {code}) after retrying. "
             "Please click Retry."
         )
-    if code in _AUTH_STATUS_CODES or "API_KEY_INVALID" in upper or "PERMISSION_DENIED" in upper:
-        return "Gemini API rejected the configured key or lacks permission for this model."
     if code == 404:
         return "Configured Gemini model was not found (HTTP 404)."
     if isinstance(exc, (TimeoutError, httpx.TimeoutException)) or "TIMEOUT" in upper or "TIMED OUT" in upper:
@@ -223,7 +237,7 @@ def call_gemini_structured(prompt: str, system_prompt: str, schema: type[Any]) -
             except genai_errors.APIError as e:
                 last_exc = e
                 code = _status_code_from_exc(e)
-                if code in _AUTH_STATUS_CODES:
+                if _is_auth_or_key_error(e):
                     log.warning("Gemini auth error (model=%s): %s", model_name, extract_error_message(e))
                     raise AIAnalysisError(extract_error_message(e)) from e
                 if code == 404:
@@ -248,6 +262,9 @@ def call_gemini_structured(prompt: str, system_prompt: str, schema: type[Any]) -
                 raise AIAnalysisError(extract_error_message(e)) from e
             except Exception as e:
                 last_exc = e
+                if _is_auth_or_key_error(e):
+                    log.warning("Gemini auth error (model=%s): %s", model_name, extract_error_message(e))
+                    raise AIAnalysisError(extract_error_message(e)) from e
                 if _is_retryable_error(e):
                     log.warning(
                         "Gemini transient error (model=%s attempt=%d/%d type=%s)",

@@ -98,6 +98,9 @@ export default function NewScanPage() {
   const [uploadProgress, setUploadProgress] = useState(0);
 
   // GitHub state
+  const inspectInFlightRef = useRef(false);
+  const githubScanInFlightRef = useRef(false);
+  const inspectReqIdRef = useRef(0);
   const [repoUrl, setRepoUrl] = useState("");
   const [repoInfo, setRepoInfo] = useState<GitHubRepoInfo | null>(null);
   const [branch, setBranch] = useState("");
@@ -169,33 +172,45 @@ export default function NewScanPage() {
   };
 
   const handleInspectRepo = async () => {
-    if (!repoUrl.trim()) {
+    if (inspectInFlightRef.current) return;
+    const trimmed = repoUrl.trim();
+    if (!trimmed) {
       toast.error("Enter a GitHub repository URL.");
       return;
     }
+    const reqId = ++inspectReqIdRef.current;
+    inspectInFlightRef.current = true;
     setInspecting(true);
     setRepoInfo(null);
     try {
-      const info = await api.inspectGithub(repoUrl.trim());
+      const info = await api.inspectGithub(trimmed);
+      if (inspectReqIdRef.current !== reqId) return;
       setRepoInfo(info);
       setBranch(info.default_branch);
       toast.success(`Loaded ${info.full_name}`);
     } catch (err) {
+      if (inspectReqIdRef.current !== reqId) return;
       toast.error(err instanceof ApiError ? err.message : "Failed to inspect repository");
     } finally {
-      setInspecting(false);
+      if (inspectReqIdRef.current === reqId) {
+        inspectInFlightRef.current = false;
+        setInspecting(false);
+      }
     }
   };
 
   const handleGithubSubmit = async () => {
-    if (!repoUrl.trim()) {
+    if (githubScanInFlightRef.current) return;
+    const trimmed = repoUrl.trim();
+    if (!trimmed) {
       toast.error("Enter a GitHub repository URL.");
       return;
     }
+    githubScanInFlightRef.current = true;
     setStartingGithub(true);
     try {
       const scan = await api.scanGithub({
-        repository_url: repoUrl.trim(),
+        repository_url: trimmed,
         branch: branch || undefined,
         auto_analyze: autoAnalyze,
       });
@@ -204,6 +219,7 @@ export default function NewScanPage() {
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Could not start GitHub scan");
     } finally {
+      githubScanInFlightRef.current = false;
       setStartingGithub(false);
     }
   };
@@ -432,8 +448,17 @@ export default function NewScanPage() {
                       type="url"
                       value={repoUrl}
                       onChange={(e) => {
+                        inspectReqIdRef.current += 1;
+                        inspectInFlightRef.current = false;
+                        setInspecting(false);
                         setRepoUrl(e.target.value);
                         setRepoInfo(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void handleInspectRepo();
+                        }
                       }}
                       placeholder="https://github.com/owner/repository"
                       className="flex-1 rounded-lg border border-[#273140] bg-[#0B0E12] px-3.5 py-2 text-sm text-[#EEF2F6] placeholder-[#6B7686] focus:border-emerald-500 focus:outline-none"

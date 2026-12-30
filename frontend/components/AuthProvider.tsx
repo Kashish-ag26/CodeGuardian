@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { api, onUnauthorized, setAccessToken } from "@/lib/api";
+import { api, onUnauthorized, setAccessToken, setSessionBootstrap } from "@/lib/api";
 import type { AuthUser } from "@/types";
 
 interface AuthContextValue {
@@ -26,7 +26,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAccessToken(null);
       if (active) setUser(null);
     });
-    api
+    const bootstrap = api
       .authSession()
       .then((res) => {
         if (!active) return;
@@ -44,11 +44,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(null);
       })
       .finally(() => {
+        setSessionBootstrap(null);
         if (active) setLoading(false);
       });
+    setSessionBootstrap(bootstrap);
 
     return () => {
       active = false;
+      setSessionBootstrap(null);
       onUnauthorized(null);
     };
   }, []);

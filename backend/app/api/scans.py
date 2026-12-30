@@ -138,7 +138,7 @@ def create_github_scan(
     try:
         ref = parse_github_url(body.repository_url)
         branch = validate_branch(body.branch) or ref.branch
-        info = get_repo_info(ref)
+        info = get_repo_info(ref, include_branches=False)
         if info.get("too_large"):
             raise GitHubError(
                 f"Repository size ({info['size_mb']} MB) exceeds the {info['max_size_mb']} MB limit.",

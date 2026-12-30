@@ -21,9 +21,15 @@ export const API_BASE = (
 // Page reloads restore it via the first-party HttpOnly `cg_session` cookie through `/api/auth/session`.
 let memoryAccessToken: string | null = null;
 let unauthorizedListener: (() => void) | null = null;
+let sessionBootstrapPromise: Promise<unknown> | null = null;
+let refreshInFlight: Promise<string | null> | null = null;
 
 export function setAccessToken(token: string | null) {
   memoryAccessToken = token;
+}
+
+export function setSessionBootstrap(promise: Promise<unknown> | null) {
+  sessionBootstrapPromise = promise;
 }
 
 export function onUnauthorized(fn: (() => void) | null) {
@@ -32,6 +38,32 @@ export function onUnauthorized(fn: (() => void) | null) {
 
 function authHeaders(): Record<string, string> {
   return memoryAccessToken ? { Authorization: `Bearer ${memoryAccessToken}` } : {};
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function refreshSessionToken(): Promise<string | null> {
+  if (!refreshInFlight) {
+    refreshInFlight = localAuthRequest<{
+      authenticated: boolean;
+      user: AuthUser | null;
+      access_token: string | null;
+    }>("/api/auth/session")
+      .then((res) => {
+        if (res.authenticated && res.access_token) {
+          memoryAccessToken = res.access_token;
+          return res.access_token;
+        }
+        return null;
+      })
+      .catch(() => null)
+      .finally(() => {
+        refreshInFlight = null;
+      });
+  }
+  return refreshInFlight;
 }
 
 export class ApiError extends Error {
@@ -56,19 +88,53 @@ async function parseError(res: Response): Promise<string> {
   return detail;
 }
 
+function isGatewayError(res: Response): boolean {
+  if (res.status !== 502 && res.status !== 503 && res.status !== 504) return false;
+  const contentType = res.headers.get("content-type") || "";
+  return !contentType.toLowerCase().includes("application/json");
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    cache: "no-store",
-    headers: {
-      ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
-      ...authHeaders(),
-      ...(init?.headers || {}),
-    },
-  });
+  if (path !== "/api/health" && sessionBootstrapPromise) {
+    await sessionBootstrapPromise;
+  }
+
+  const method = (init?.method || "GET").toUpperCase();
+  const canRetryTransient = method === "GET" || path === "/api/scans/github/inspect";
+
+  const doFetch = () =>
+    fetch(`${API_BASE}${path}`, {
+      ...init,
+      cache: "no-store",
+      headers: {
+        ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+        ...authHeaders(),
+        ...(init?.headers || {}),
+      },
+    });
+
+  let res: Response;
+  try {
+    res = await doFetch();
+  } catch (err) {
+    if (!canRetryTransient) throw err;
+    await delay(1200);
+    res = await doFetch();
+  }
+
+  if (canRetryTransient && isGatewayError(res)) {
+    await delay(1200);
+    res = await doFetch();
+  }
 
   if (res.status === 401 && path !== "/api/health") {
-    unauthorizedListener?.();
+    const refreshedToken = await refreshSessionToken();
+    if (refreshedToken) {
+      res = await doFetch();
+    }
+    if (res.status === 401) {
+      unauthorizedListener?.();
+    }
   }
 
   if (!res.ok) {
