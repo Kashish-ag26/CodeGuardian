@@ -1,0 +1,224 @@
+# CodeGuardian bundled Semgrep rules.
+# Always run alongside the Semgrep Registry packs, and used alone as an offline fallback.
+rules:
+  - id: cg-python-sql-string-concat
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL query built with string concatenation/formatting and passed to execute(). If any part is
+      user-controlled this enables SQL injection. Use parameterized queries.
+    metadata:
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+      category: security
+      references: ["https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html"]
+    patterns:
+      - pattern-either:
+          - pattern: $CUR.execute($Q + ..., ...)
+          - pattern: $CUR.execute("..." % ..., ...)
+          - pattern: $CUR.execute(f"...", ...)
+          - pattern: $CUR.execute("...".format(...), ...)
+          - pattern: |
+              $Q = "..." + ...
+              ...
+              $CUR.execute($Q, ...)
+          - pattern: |
+              $Q = f"..."
+              ...
+              $CUR.execute($Q, ...)
+
+  - id: cg-python-subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: >-
+      subprocess called with shell=True. Shell metacharacters in arguments can lead to command
+      injection. Pass an argument list and keep shell=False.
+    metadata:
+      cwe: ["CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+      category: security
+      references: ["https://docs.python.org/3/library/subprocess.html#security-considerations"]
+    pattern-either:
+      - pattern: subprocess.$F(..., shell=True, ...)
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+
+  - id: cg-python-weak-hash
+    languages: [python]
+    severity: WARNING
+    message: MD5/SHA1 are broken for security purposes. Use SHA-256+ for integrity, and scrypt/argon2/bcrypt for passwords.
+    metadata:
+      cwe: ["CWE-327: Use of a Broken or Risky Cryptographic Algorithm"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      confidence: HIGH
+      category: security
+      references: ["https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html"]
+    pattern-either:
+      - pattern: hashlib.md5(...)
+      - pattern: hashlib.sha1(...)
+      - pattern: hashlib.new("md5", ...)
+      - pattern: hashlib.new("sha1", ...)
+
+  - id: cg-python-unsafe-deserialization
+    languages: [python]
+    severity: ERROR
+    message: Deserializing untrusted data with pickle/marshal/yaml.load can execute arbitrary code. Use JSON or yaml.safe_load.
+    metadata:
+      cwe: ["CWE-502: Deserialization of Untrusted Data"]
+      owasp: ["A08:2021 - Software and Data Integrity Failures"]
+      confidence: MEDIUM
+      category: security
+      references: ["https://cheatsheetseries.owasp.org/cheatsheets/Deserialization_Cheat_Sheet.html"]
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+      - pattern: cPickle.loads(...)
+      - pattern: marshal.loads(...)
+      - pattern: yaml.load(..., Loader=yaml.Loader)
+      - pattern: yaml.load(..., Loader=yaml.UnsafeLoader)
+      - pattern: yaml.unsafe_load(...)
+
+  - id: cg-python-eval-exec
+    languages: [python]
+    severity: WARNING
+    message: eval()/exec() on dynamic input can lead to arbitrary code execution.
+    metadata:
+      cwe: ["CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+      category: security
+    patterns:
+      - pattern-either:
+          - pattern: eval($X)
+          - pattern: exec($X)
+      - pattern-not: eval("...")
+      - pattern-not: exec("...")
+
+  - id: cg-python-requests-verify-false
+    languages: [python]
+    severity: ERROR
+    message: TLS certificate verification is disabled, exposing traffic to man-in-the-middle attacks.
+    metadata:
+      cwe: ["CWE-295: Improper Certificate Validation"]
+      owasp: ["A07:2021 - Identification and Authentication Failures"]
+      confidence: HIGH
+      category: security
+    pattern: requests.$M(..., verify=False, ...)
+
+  - id: cg-python-flask-debug
+    languages: [python]
+    severity: WARNING
+    message: Flask debug mode exposes the Werkzeug debugger, which allows arbitrary code execution if reachable.
+    metadata:
+      cwe: ["CWE-489: Active Debug Code"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      confidence: HIGH
+      category: security
+    pattern: $APP.run(..., debug=True, ...)
+
+  - id: cg-python-path-traversal-open
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A file path derived from request data is opened without validation. Resolve the path and verify it
+      stays within an allowed base directory.
+    metadata:
+      cwe: ["CWE-22: Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')"]
+      owasp: ["A01:2021 - Broken Access Control"]
+      confidence: MEDIUM
+      category: security
+    mode: taint
+    pattern-sources:
+      - pattern: flask.request.$ATTR.get(...)
+      - pattern: flask.request.$ATTR[...]
+    pattern-sinks:
+      - pattern: open(...)
+      - pattern: send_file(...)
+
+  - id: cg-python-insecure-tempfile
+    languages: [python]
+    severity: WARNING
+    message: tempfile.mktemp() is race-prone. Use tempfile.mkstemp() or NamedTemporaryFile().
+    metadata:
+      cwe: ["CWE-377: Insecure Temporary File"]
+      confidence: HIGH
+      category: security
+    pattern: tempfile.mktemp(...)
+
+  - id: cg-python-flask-xss
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Untrusted data appears to be concatenated directly into a Flask HTML response. Escape output
+      with markupsafe.escape() or render a template with auto-escaping enabled.
+    metadata:
+      cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+      category: security
+      references: ["https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html"]
+    pattern-either:
+      - pattern: make_response("..." + $X + ...)
+      - pattern: make_response("..." + $X)
+      - pattern: make_response(f"...{$X}...")
+      - pattern: flask.make_response("..." + $X + ...)
+      - pattern: flask.make_response(f"...{$X}...")
+
+  - id: cg-js-child-process-exec
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: child_process.exec with a dynamic command string can lead to command injection. Use execFile/spawn with an argument array.
+    metadata:
+      cwe: ["CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+      category: security
+    patterns:
+      - pattern-either:
+          - pattern: exec($CMD + $X, ...)
+          - pattern: child_process.exec($CMD + $X, ...)
+          - pattern: exec(`...${$X}...`, ...)
+
+  - id: cg-js-express-reflected-xss
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Request data is concatenated into an HTML response. Escape output or use a templating engine with auto-escaping.
+    metadata:
+      cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+      category: security
+    pattern-either:
+      - pattern: $RES.send("..." + $REQ.query.$P + ...)
+      - pattern: $RES.send("..." + $REQ.params.$P + ...)
+      - pattern: $RES.send("..." + $REQ.body.$P + ...)
+
+  - id: cg-js-innerhtml
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Assigning dynamic data to innerHTML can lead to DOM-based XSS. Use textContent or sanitize with a vetted library.
+    metadata:
+      cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+      category: security
+    patterns:
+      - pattern: $EL.innerHTML = $X
+      - pattern-not: $EL.innerHTML = "..."
+
+  - id: cg-js-eval
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: eval()/new Function() on dynamic input can lead to code injection.
+    metadata:
+      cwe: ["CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+      category: security
+    patterns:
+      - pattern-either:
+          - pattern: eval($X)
+          - pattern: new Function(...)
+      - pattern-not: eval("...")

@@ -1,0 +1,45 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #090b0e;
+  --bg-surface: #10141a;
+  --bg-elevated: #161b22;
+  --border-subtle: #1f2733;
+  --border-strong: #2d3748;
+  --text-primary: #eef2f6;
+  --text-secondary: #9aa4b2;
+  --text-muted: #6b7686;
+  --accent-emerald: #10b981;
+  --accent-blue: #3b82f6;
+}
+
+@theme inline {
+  --color-background: var(--bg-canvas);
+  --color-foreground: var(--text-primary);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Crisp dark scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #0b0e12;
+}
+::-webkit-scrollbar-thumb {
+  background: #222b38;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #303c4d;
+}

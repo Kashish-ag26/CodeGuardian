@@ -1,0 +1,50 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+*.pem
+*.key
+
+# Local toolchains & virtualenvs
+.tools/
+backend/.venv/
+backend/.scanner_home/
+venv/
+.venv/
+
+# Database files
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Python caches & build
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Frontend & deployment state
+frontend/node_modules/
+frontend/.next/
+frontend/.next-prod-check/
+frontend/out/
+frontend/tsconfig.tsbuildinfo
+.vercel/
+next-env.d.ts
+
+# Temporary scan / archive outputs
+*.zip
+*.tar.gz
+.DS_Store
+Thumbs.db

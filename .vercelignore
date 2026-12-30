@@ -1,0 +1,13 @@
+backend/
+.tools/
+sample_vulnerable_code/
+docs/
+docker-compose.yml
+render.yaml
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+.env
+.env.*
+!.env.example

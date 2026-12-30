@@ -1,0 +1,13 @@
+.venv/
+.scanner_home/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+.env
+.env.*
+!.env.example
+tests/
