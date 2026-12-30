@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,6 +30,12 @@ async def lifespan(_: FastAPI):
         secrets.append(settings.gemini_api_key.get_secret_value())
     if settings.github_token:
         secrets.append(settings.github_token.get_secret_value())
+    try:
+        db_password = urlsplit(settings.database_url).password
+        if db_password:
+            secrets.append(db_password)
+    except ValueError:
+        pass
     configure_logging(secrets)
     init_db()
     log.info("CodeGuardian API started (ai_enabled=%s, model=%s)", settings.ai_enabled, settings.gemini_model)
