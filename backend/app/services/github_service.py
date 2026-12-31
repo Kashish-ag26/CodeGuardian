@@ -74,7 +74,9 @@ def parse_github_url(url: str) -> RepoRef:
     if not m:
         raise GitHubError("Enter a valid public GitHub repository URL, e.g. https://github.com/owner/repo")
     repo = m.group("repo")
-    if repo in (".", "..") or repo.endswith(".git"):
+    if repo.lower().endswith(".git"):
+        repo = repo[:-4]
+    if not repo or repo in (".", ".."):
         raise GitHubError("Invalid repository name")
     return RepoRef(m.group("owner"), repo, m.group("branch"))
 
@@ -113,14 +115,14 @@ def assert_public_host(host: str) -> None:
             raise GitHubError("GitHub host resolved to a non-public address; request blocked", 502)
 
 
-_RETRYABLE_STATUS_CODES = frozenset({502, 503, 504})
+_RETRYABLE_STATUS_CODES = frozenset({500, 502, 503, 504})
 _MAX_ATTEMPTS = 3
 _RETRY_BACKOFF_SECONDS = (0.5, 1.0)
 _REPO_INFO_CACHE_TTL_SECONDS = 60.0
 _REPO_INFO_CACHE_MAX_ENTRIES = 64
 
 _token_lock = threading.Lock()
-# Store only the SHA-256 digest of a rejected token (never the raw credential).
+# Store only the SHA-256 digest of a rejected optional token (never the raw credential).
 _rejected_token_hash: str | None = None
 _cache_lock = threading.Lock()
 _repo_info_cache: dict[tuple[str, str, str], tuple[float, bool, dict]] = {}
@@ -139,19 +141,19 @@ def _token_digest(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _active_token() -> tuple[str | None, bool]:
-    """Return (usable_token, was_previously_rejected)."""
+def _active_token() -> str | None:
+    """Return a sanitized optional GITHUB_TOKEN if present and not previously rejected."""
     token = get_settings().github_token
     if token is None:
-        return None, False
-    raw = token.get_secret_value().strip()
-    if not raw:
-        return None, False
+        return None
+    raw = token.get_secret_value().strip().strip('"').strip("'").strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        return None
     digest = _token_digest(raw)
     with _token_lock:
         if _rejected_token_hash == digest:
-            return None, True
-    return raw, False
+            return None
+    return raw
 
 
 def _mark_token_rejected(raw: str) -> None:
@@ -169,14 +171,14 @@ def _base_headers() -> dict[str, str]:
     }
 
 
-def _headers(use_token: bool = True) -> tuple[dict[str, str], str | None, bool]:
+def _headers(use_token: bool = True) -> tuple[dict[str, str], str | None]:
     h = _base_headers()
     if not use_token:
-        return h, None, False
-    token, rejected = _active_token()
+        return h, None
+    token = _active_token()
     if token:
         h["Authorization"] = f"Bearer {token}"
-    return h, token, rejected
+    return h, token
 
 
 def _parse_retry_after(resp: httpx.Response) -> int | None:
@@ -215,6 +217,27 @@ def _is_rate_limit_response(resp: httpx.Response, message: str = "") -> bool:
     return any(term in lower for term in ("rate limit", "secondary rate limit", "abuse"))
 
 
+def _rate_limit_message(resp: httpx.Response) -> str:
+    retry_after = _parse_retry_after(resp)
+    if retry_after is not None and retry_after > 0:
+        if retry_after >= 60:
+            mins = max(1, round(retry_after / 60))
+            return f"GitHub API rate limit exceeded. Please wait ~{mins} minute(s) and try again."
+        return f"GitHub API rate limit exceeded. Please wait {retry_after} second(s) and try again."
+    reset_raw = resp.headers.get("x-ratelimit-reset")
+    if reset_raw:
+        try:
+            wait_secs = max(0, int(reset_raw.strip()) - int(time.time()))
+            if wait_secs >= 60:
+                mins = max(1, round(wait_secs / 60))
+                return f"GitHub API rate limit exceeded. Please wait ~{mins} minute(s) and try again."
+            if wait_secs > 0:
+                return f"GitHub API rate limit exceeded. Please wait {wait_secs} second(s) and try again."
+        except ValueError:
+            pass
+    return "GitHub API rate limit exceeded. Please wait a moment and try again."
+
+
 def _sleep_backoff(attempt_idx: int, override_seconds: float | None = None) -> None:
     delay = override_seconds if override_seconds is not None else _RETRY_BACKOFF_SECONDS[min(attempt_idx, len(_RETRY_BACKOFF_SECONDS) - 1)]
     if delay > 0:
@@ -226,11 +249,8 @@ def _request(
     url: str,
     *,
     stream: bool = False,
-    state: dict[str, bool] | None = None,
+    session_state: dict[str, bool] | None = None,
 ) -> httpx.Response:
-    if state is None:
-        state = {"token_rejected": False, "used_token": False}
-
     for _ in range(5):
         parsed = urlparse(url)
         host = parsed.hostname or ""
@@ -238,17 +258,13 @@ def _request(
             raise GitHubError("Only HTTPS requests to GitHub are allowed", 502)
         assert_public_host(host)
 
-        force_anonymous = state.get("token_rejected", False)
         resp: httpx.Response | None = None
 
         for attempt in range(_MAX_ATTEMPTS):
             sent_token: str | None = None
+            force_anonymous = bool(session_state and session_state.get("anonymous_only"))
             if host == "api.github.com":
-                headers, sent_token, was_rejected = _headers(use_token=not force_anonymous)
-                if was_rejected:
-                    state["token_rejected"] = True
-                if sent_token:
-                    state["used_token"] = True
+                headers, sent_token = _headers(use_token=not force_anonymous)
             else:
                 headers = {"User-Agent": "CodeGuardian-Scanner"}
 
@@ -261,13 +277,31 @@ def _request(
                     continue
                 raise
 
-            # If a configured GITHUB_TOKEN is rejected (expired/revoked), fall back once anonymously
-            # on the same client so public repositories still succeed on the first user attempt.
+            # If an optional GITHUB_TOKEN is rejected (401 expired/invalid) or lacks scope (non-rate-limit 403),
+            # retry the public GitHub request immediately without authentication on the same client.
             if resp.status_code == 401 and sent_token is not None and host == "api.github.com":
                 _mark_token_rejected(sent_token)
-                state["token_rejected"] = True
-                force_anonymous = True
-                log.warning("Configured GITHUB_TOKEN was rejected by GitHub (HTTP 401); retrying anonymously.")
+                if session_state is not None:
+                    session_state["anonymous_only"] = True
+                log.warning("Optional GITHUB_TOKEN returned HTTP 401; retrying public GitHub request without authentication.")
+                resp.close()
+                anon_req = client.build_request("GET", url, headers=_base_headers())
+                try:
+                    resp = client.send(anon_req, stream=stream, follow_redirects=False)
+                except (httpx.TimeoutException, httpx.TransportError):
+                    if attempt + 1 < _MAX_ATTEMPTS:
+                        _sleep_backoff(attempt)
+                        continue
+                    raise
+            elif (
+                resp.status_code == 403
+                and sent_token is not None
+                and host == "api.github.com"
+                and not _is_rate_limit_response(resp)
+            ):
+                if session_state is not None:
+                    session_state["anonymous_only"] = True
+                log.warning("Optional GITHUB_TOKEN returned HTTP 403; retrying public GitHub request without authentication.")
                 resp.close()
                 anon_req = client.build_request("GET", url, headers=_base_headers())
                 try:
@@ -303,39 +337,41 @@ def _request(
     raise GitHubError("Too many redirects from GitHub", 502)
 
 
-def _raise_for_api(resp: httpx.Response, what: str, *, state: dict[str, bool] | None = None) -> None:
+def _raise_for_api(resp: httpx.Response, what: str) -> None:
     if resp.status_code < 400:
         return
     message = _extract_github_message(resp)
     if _is_rate_limit_response(resp, message):
-        raise GitHubError(
-            "GitHub API rate limit exceeded. Please wait a moment and try again, or configure a valid GITHUB_TOKEN.",
-            429,
-        )
+        raise GitHubError(_rate_limit_message(resp), 429)
     if resp.status_code == 401:
         # Never return HTTP 401 to the frontend (frontend treats 401 as an expired user login session).
         raise GitHubError(
-            "Configured GitHub token is invalid or expired. Update or remove GITHUB_TOKEN in the backend environment.",
+            "GitHub rejected the unauthenticated request. Only public GitHub repositories are supported.",
+            502,
+        )
+    if resp.status_code == 403:
+        raise GitHubError(
+            "GitHub denied access to this repository. Only public GitHub repositories are supported.",
             403,
         )
     if resp.status_code == 404:
-        if state and state.get("token_rejected"):
-            raise GitHubError(
-                f"{what} could not be accessed: configured GitHub token is invalid or expired, and the repository is private or does not exist.",
-                403,
-            )
-        if state and state.get("used_token"):
-            raise GitHubError(
-                f"{what} not found on GitHub, or the configured GITHUB_TOKEN does not have access to it.",
-                404,
-            )
-        raise GitHubError(f"{what} not found, or it is private (configure GITHUB_TOKEN for private access)", 404)
-    if resp.status_code == 403:
         raise GitHubError(
-            "GitHub denied access to this repository (insufficient token permissions or access restricted).",
-            403,
+            f"{what} not found. Verify the repository URL and branch — only public GitHub repositories are supported.",
+            404,
         )
-    raise GitHubError(f"GitHub API error (HTTP {resp.status_code}). Please try again shortly.", 502)
+    if resp.status_code == 409:
+        raise GitHubError("This GitHub repository is empty and has no source files to scan.", 422)
+    if resp.status_code == 422:
+        raise GitHubError(
+            f"Invalid GitHub request for {what.lower()}. Verify the repository owner, name, and branch.",
+            422,
+        )
+    if resp.status_code >= 500:
+        raise GitHubError(
+            f"GitHub service is temporarily unavailable (HTTP {resp.status_code}). Please try again shortly.",
+            502,
+        )
+    raise GitHubError(f"GitHub API request failed (HTTP {resp.status_code}).", 502)
 
 
 def _client() -> httpx.Client:
@@ -343,13 +379,8 @@ def _client() -> httpx.Client:
 
 
 def _cache_key(ref: RepoRef) -> tuple[str, str, str]:
-    token, rejected = _active_token()
-    if token:
-        tok_key = _token_digest(token)[:16]
-    elif rejected:
-        tok_key = "rejected"
-    else:
-        tok_key = "anon"
+    token = _active_token()
+    tok_key = _token_digest(token)[:16] if token else "public"
     return (ref.owner.lower(), ref.repo.lower(), tok_key)
 
 
@@ -391,19 +422,28 @@ def get_repo_info(ref: RepoRef, *, include_branches: bool = True) -> dict:
     if cached is not None:
         return cached
 
-    state = {"token_rejected": False, "used_token": False}
+    session_state = {"anonymous_only": False}
     with _client() as client:
         try:
-            resp = _request(client, f"{API_BASE}/repos/{quote(ref.owner)}/{quote(ref.repo)}", state=state)
-            _raise_for_api(resp, "Repository", state=state)
+            resp = _request(
+                client,
+                f"{API_BASE}/repos/{quote(ref.owner)}/{quote(ref.repo)}",
+                session_state=session_state,
+            )
+            _raise_for_api(resp, "Repository")
             data = resp.json()
+            if bool(data.get("private")):
+                raise GitHubError(
+                    "Private GitHub repositories are not supported. Please enter a public GitHub repository URL.",
+                    403,
+                )
             branches: list[str] = []
             branches_loaded = False
             if include_branches:
                 bresp = _request(
                     client,
                     f"{API_BASE}/repos/{quote(ref.owner)}/{quote(ref.repo)}/branches?per_page=100",
-                    state=state,
+                    session_state=session_state,
                 )
                 try:
                     if bresp.status_code == 200:
@@ -447,14 +487,13 @@ def download_repository(ref: RepoRef, branch: str, dest: Path) -> dict:
     tmp_fd, tmp_name = tempfile.mkstemp(prefix="cg_gh_", suffix=".tar.gz")
     tmp_path = Path(tmp_name)
     stats = {"files": 0, "skipped_disallowed": 0, "skipped_links": 0, "skipped_large": 0, "skipped_archives": 0}
-    state = {"token_rejected": False, "used_token": False}
     try:
         with os.fdopen(tmp_fd, "wb") as out, _client() as client:
             url = f"{API_BASE}/repos/{quote(ref.owner)}/{quote(ref.repo)}/tarball/{quote(branch, safe='')}"
             try:
-                resp = _request(client, url, stream=True, state=state)
+                resp = _request(client, url, stream=True)
                 try:
-                    _raise_for_api(resp, "Repository or branch", state=state)
+                    _raise_for_api(resp, "Repository or branch")
                     size = 0
                     for chunk in resp.iter_bytes(1024 * 1024):
                         size += len(chunk)
